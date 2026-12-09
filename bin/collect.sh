@@ -28,10 +28,24 @@ mkdir -p "raw/$day" .tmp
 tmp=$(mktemp .tmp/collect.XXXXXX)      # same filesystem as raw/, so the final mv is atomic
 trap 'rm -f "$tmp"' EXIT
 
-# get URL [jq-test]: prints the response body only if curl succeeds and the body passes the jq test.
+UA="IT-Project/1.0 (Ofek Goldstein; ofek.goldstein@post.runi.ac.il; +https://github.com/OfekGoldstein/IT-Project) curl"
+
+# get URL [jq-test]: prints the response body only if HTTP status == 200 and the body passes the jq test.
 get() {
-  local body
-  body=$(curl -sf --max-time 30 "$1") || return 1
+  local resp status body
+  resp=$(mktemp .tmp/resp.XXXXXX)
+  status=$(curl -sS --retry 3 --retry-delay 5 --connect-timeout 10 --max-time 60 \
+    --user-agent "$UA" -o "$resp" -w "%{http_code}" "$1") || {
+    rm -f "$resp"
+    return 1
+  }
+  if [ "$status" != "200" ]; then
+    rm -f "$resp"
+    return 1
+  fi
+  body=$(cat "$resp")
+  rm -f "$resp"
+  [ -n "$body" ] || return 1
   jq -e "${2:-.}" >/dev/null 2>&1 <<<"$body" || return 1
   printf '%s' "$body"
 }
