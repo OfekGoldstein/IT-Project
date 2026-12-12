@@ -18,7 +18,7 @@ Open-Meteo's live Forecast API serves only the newest forecast; each new model r
 1. How well do hourly weather forecasts issued days ahead match the conditions measured at the circuit during Formula 1 sessions, and how does forecast error grow with lead time (`0–144` hours)?
 2. How do measured track temperature and wind relate to lap pace and tyre age at the circuit level?
 
-**Scope limitation:** All three circuits are in desert climates, not in temperate European or humid tropical regions, so conclusions apply to dry desert conditions. Measured so far: the five Las Vegas sessions had air temperatures of `11.6–15.3 °C` (OpenF1), and four of the five were dry. Practice 1 was wet: the rain flag is set in `36` of `84` weather records and only `20` laps were driven. Lusail and Yas Marina have not been measured yet; Open-Meteo's estimates for them between 19 and 24 Nov range from `18.6` to `32.8 °C`.
+**Scope limitation:** All three circuits are in desert climates, not in temperate European or humid tropical regions, so conclusions apply to dry desert conditions. We took four manual samples on 16–19 Nov 2026 and collected automatically on the course server from 19 Nov 19:20 UTC until 9 Dec 13:15 UTC, when we stopped it because the season had ended and further runs would only collect data without a measured counterpart. All 15 weekend sessions were measured by OpenF1 (OpenF1 lists no session after the 6 Dec race, so nothing from the 8 Dec Abu Dhabi post-season test is in the data). Measured air temperatures were `11.6–15.3 °C` in Las Vegas, `22.0–26.7 °C` in Lusail and `24.8–28.5 °C` in Yas Marina. Only Las Vegas Practice 1 was clearly wet (rain flag in `36` of `84` weather records, only `20` laps driven); one Yas Marina Practice 2 record has rain and every other session was dry.
 
 ---
 
@@ -39,7 +39,7 @@ The first four files (16–19 Nov 2026) are manual samples. The first three stor
 
 ### Normalized layer (`data/dataset.csv`)
 
-`bin/normalise.sh` (scheduled for Week 6) aggregates all files in `raw/` into a single idempotent CSV table at `(circuit_name, valid_time_utc)` grain across lead times `0, 24, 48, 72, 96, 120, 144` hours, left-joined with hourly aggregated OpenF1 track weather, median lap duration, dominant tyre compound, and average tyre age (`NA` outside official F1 session hours). The full column list (names, content, units) and the source-to-column mapping are in [`SOURCE.md`](SOURCE.md), sections iii and v.
+`bin/normalise.sh` (not written yet) will aggregate all files in `raw/` into a single idempotent CSV table with one row per collection, circuit and target hour, identified by `(sample_timestamp_utc, circuit_name, valid_time_utc)`, for lead times `0, 24, 48, 72, 96, 120, 144` hours, left-joined on `(circuit_name, valid_time_utc)` with hourly aggregated OpenF1 track weather, median lap duration, dominant tyre compound, and average tyre age (`NA` outside official F1 session hours). The full column list (names, content, units) and the source-to-column mapping are in [`SOURCE.md`](SOURCE.md), sections iii and v.
 
 ---
 
@@ -56,7 +56,7 @@ IT-Project/
 ├── PAIR.md                    who did what, week by week
 ├── bin/
 │   └── collect.sh             one collection run (normalise.sh, analyse.sh, build.sh, run.sh follow in later weeks)
-├── raw/YYYY-mm-dd/HHMM.json   append-only raw files, one per run
+├── raw/YYYY-mm-dd/HHMM.json   append-only raw files, one per run (3,268 files, 79.79 MB total)
 ├── data/                      dataset.csv and findings.json (planned)
 └── site/                      index.html (planned)
 ```
@@ -65,31 +65,37 @@ The full `data/dataset.csv` schema is documented in [`SOURCE.md`](SOURCE.md).
 
 ### Active pipeline stages
 
-* **Data collection (`bin/collect.sh`):** Bash with `curl`, `jq` and GNU `date`. On every run it queries Open-Meteo for the three circuits and asks OpenF1 which session is the latest. Only if that session ended at least 45 minutes ago (OpenF1's free historical tier starts 30 minutes after the end) and no earlier file already stores it, it also downloads `/v1/weather`, `/v1/laps` and `/v1/stints`; otherwise those keys are `null`. The file is built in `.tmp/` and moved into `raw/` only when it is complete and valid JSON, and an existing file is never overwritten.
-  * **Schedule:** the course server runs it from `cron`: every 5 minutes (`*/5 * * * *`) during all three race weekends and hourly (`0 * * * *`) otherwise. For Las Vegas, 5-minute collection ran from 19 Nov 19:20 UTC to about 22 Nov 22:00 UTC; the same schedule applies to Qatar (27–29 Nov) and Abu Dhabi (4–6 Dec). File names and timestamps are always UTC (`date -u`). The minute offsets may change if the jobs are moved off minute 0 (see section 5).
+* **Data collection (`bin/collect.sh`):** Bash with `curl`, `jq` and GNU `date`. On every run it queries Open-Meteo for the three circuits and asks OpenF1 which session is the latest. Only if that session ended at least 45 minutes ago (OpenF1's free historical tier starts 30 minutes after the end) and no earlier file already stores it, it also downloads `/v1/weather`, `/v1/laps` and `/v1/stints`; otherwise those keys are `null`. Every `curl` call uses `--retry 3 --retry-delay 5`, `--connect-timeout 10`, `--max-time 60` and a project `--user-agent`; each response is saved in `.tmp/` and accepted only if the HTTP status is `200` and the body is non-empty valid JSON. The finished file is checked with `jq` and moved into `raw/` with `mv -n`, so a file appears there only when it is complete and an existing file is never overwritten.
+  * **Schedule (all times UTC):** the course server ran it from `cron` from 19 Nov 19:20 until 9 Dec 13:15 (last run): every 5 minutes (`*/5`) in three windows and hourly otherwise.
+    * Las Vegas window: 19 Nov 19:20 – 22 Nov 22:00
+    * Qatar window: 26 Nov 23:45 – 30 Nov 22:15
+    * Abu Dhabi window: 3 Dec 22:05 – 7 Dec 22:15
+    * Hourly runs: at minute `:00` until 26 Nov, at minute `:15` from 30 Nov (moved off minute 0, see section 5)
+  * **Stopped:** the `cron` entries were commented out on 9 Dec 2026 because the season had ended and no further sessions follow, so no useless data is collected. File names and timestamps are always UTC (`date -u`).
+  * **Version note:** every file in `raw/` was written by the version of `collect.sh` before the Homework 6 hardening (retry, timeout, user agent, HTTP 200 check). The hardened version was committed on 9 Dec at 14:09 UTC, after the last run, and has only been tested in a scratch directory.
   * **Manual execution (careful):**
     ```bash
     ./bin/collect.sh
     ```
     Every run writes a new, permanent file into `raw/` (append-only), so test in a scratch clone of the repository, not in the real one.
-  * **Getting the data into the repository:** raw files are copied from the course server and committed unchanged.
+  * **Getting the data into the repository:** raw files are copied from the course server with `rsync` and committed unchanged.
 
-### Planned pipeline stages (Weeks 6–12)
+### Planned pipeline stages
 
-* `bin/normalise.sh` → `data/dataset.csv` (Week 6)
-* `bin/analyse.sh` → `data/findings.json` (Week 8)
-* `bin/build.sh` → `site/index.html` and `bin/run.sh` (Weeks 8–9)
-* `Dockerfile` and `.github/workflows` CI/CD deployment to GitHub Pages (Weeks 10–12)
+* `bin/normalise.sh` → `data/dataset.csv`
+* `bin/analyse.sh` → `data/findings.json`
+* `bin/build.sh` → `site/index.html` and `bin/run.sh`
+* `Dockerfile` and `.github/workflows` CI/CD deployment to GitHub Pages
 
 ---
 
 ## 4. Findings
 
-### Operational findings (Las Vegas weekend, 19–22 Nov 2026)
+### Operational findings (collection of 16 Nov – 9 Dec 2026)
 
 Every number below can be reproduced with the commands at the end of this section.
 
-* **Storage:** `raw/` holds `878` files and `21.93 MB` for 19–22 Nov; the whole folder has `917` files and `22.77 MB` (through 24 Nov 21:00 UTC). A 5-minute day takes about `6.4–6.9 MB` and an hourly day about `0.5 MB`, which agrees with the ~115 MB projection for the whole semester in `SOURCE.md` and stays well below the 500 MB course limit. Each OpenF1 session is stored once, in one larger file (`0.05–0.53 MB` per Las Vegas session).
+* **Storage:** `raw/` holds `3,268` files and `79.79 MB`, far below the 500 MB course limit (the full-semester projection in `SOURCE.md` was about 115 MB). A full 5-minute day takes `5.9–7.0 MB` and an hourly day `0.4–0.55 MB`. Each OpenF1 session is stored once, in one larger file (`0.05–0.62 MB` for the 15 weekend sessions); `16` files store a session, because the São Paulo race (`0.74 MB`) was the latest session when automated collection started.
 * **How fast Open-Meteo forecasts change:** the `current` block updates every 15 minutes (`900 s`). The hourly forecast arrays change much more often than hourly for Las Vegas and less often for the Gulf circuits. Distinct hourly arrays seen on 20–22 Nov at different sampling intervals:
 
   | Circuit | every 5 min | every 15 min | every 30 min | every 60 min |
@@ -98,10 +104,29 @@ Every number below can be reproduced with the commands at the end of this sectio
   | Lusail | 56 | 42 (75%) | 36 (64%) | 26 (46%) |
   | Yas Marina | 32 | 29 (91%) | 24 (75%) | 22 (69%) |
 
-  For Las Vegas, 5-minute sampling caught four times as many distinct forecasts as hourly sampling; for the Gulf circuits, 15 minutes already captures most changes. We keep the 5-minute schedule for Qatar and Abu Dhabi because storage is not a constraint (about 6.7 MB per day) and it keeps the three weekends comparable.
-* **OpenF1 live windows:** OpenF1 treats a session as live from 30 minutes before it starts until 30 minutes after it ends. In all `132` runs inside the five Las Vegas live windows, the `/v1/sessions` request returned no usable data for our unauthenticated client (`openf1_session` is `null`); it succeeded in every run outside them. Each of the five sessions was stored exactly once, 45 minutes after it ended (Practice 1 at 02:15 and Practice 2 at 05:45 on 20 Nov; Practice 3 at 02:15 and Qualifying at 05:45 on 21 Nov; Race at 06:45 on 22 Nov, UTC).
-* **Weather at the circuit:** Practice 1 was wet: OpenF1's rain flag is set in `36` of `84` weather records and only `20` laps were recorded (other sessions: `395–989`). Open-Meteo's `current.precipitation` during FP1 was `0.0 mm` in 21 runs and `0.1 mm` in 3 runs, and its hourly forecasts for the 00:00 and 01:00 UTC hours ranged from `0.0` to `0.7 mm`. Measured air temperature across the five Las Vegas sessions was `11.6–15.3 °C`.
-* **Data quality:** OpenF1 `track_temperature` is `0.0` in 3 of 476 weather records of the five Las Vegas sessions (isolated sensor glitches); `normalise.sh` will treat them as missing.
+  For Las Vegas, 5-minute sampling caught four times as many distinct forecasts as hourly sampling; for the Gulf circuits, 15 minutes already captures most changes. We used the 5-minute schedule for Qatar and Abu Dhabi as well, because storage is not a constraint and it keeps the three weekends comparable.
+* **OpenF1 sessions:** all `15` weekend sessions (five per weekend) were stored exactly once, 45 minutes after they ended, each with weather, laps and stints. OpenF1 treats a session as live from 30 minutes before it starts until 30 minutes after it ends; `387` runs have `openf1_session = null`, of which `386` fall inside those live windows and one (6 Dec 21:35 UTC) outside. OpenF1 lists no session after the 6 Dec race.
+* **Weather at the circuits (OpenF1 measurements, 15 sessions):**
+
+  | Circuit | weather records | air temperature | records with rain |
+  | :--- | ---: | ---: | ---: |
+  | Las Vegas | 476 | 11.6–15.3 °C | 36 (all in Practice 1) |
+  | Lusail | 481 | 22.0–26.7 °C | 0 |
+  | Yas Marina | 478 | 24.8–28.5 °C | 1 (Practice 2) |
+
+  Las Vegas Practice 1 was wet: only `20` laps were recorded, against `276–1,157` in every other session.
+* **Missing runs:** `130` of `3,394` expected runs (3.8%) are missing.
+
+  | Period (UTC) | Cadence | Expected | Missing | Of which at minute `:00` |
+  | :--- | :--- | ---: | ---: | ---: |
+  | Las Vegas window, 19 Nov 19:20 – 22 Nov 22:00 | 5 min | 897 | 21 | 20 of 75 slots |
+  | 22 Nov 23:00 – 26 Nov 23:00 | hourly at `:00` | 97 | 25 | 25 of 97 |
+  | Qatar window, 26 Nov 23:45 – 30 Nov 22:15 | 5 min | 1,135 | 39 | 25 of 95 slots |
+  | Abu Dhabi window, 3 Dec 22:05 – 7 Dec 22:15 | 5 min | 1,155 | 44 | 32 of 96 slots |
+  | 30 Nov 23:15 – 9 Dec 13:15 (outside the Abu Dhabi window) | hourly at `:15` | 110 | 1 | – |
+
+  Moving the hourly runs to minute `:15` cut their loss from 26% to 1%. The 5-minute windows kept `*/5`, so their `:00` slots still failed 26–33% of the time and their `:30` slots 1–10% (Las Vegas 1 of 75, Qatar 9 of 94, Abu Dhabi 8 of 96).
+* **Data quality:** OpenF1 `track_temperature` is `0.0` in `12` of `1,435` weather records (3 Las Vegas, 5 Lusail, 4 Yas Marina), isolated sensor glitches; `normalise.sh` will treat them as missing.
 
 *(Quantitative findings on forecast error vs. lead time and on track temperature/wind vs. lap pace will be added after `bin/normalise.sh` and `bin/analyse.sh` are implemented.)*
 
@@ -110,22 +135,38 @@ Every number below can be reproduced with the commands at the end of this sectio
 Run from the repository root.
 
 ```bash
-# size of raw/ for 19-22 Nov
-find raw/2026-11-19 raw/2026-11-2[012] -type f -printf '%s\n' | awk '{s+=$1} END {printf "%d files, %.2f MB\n", NR, s/1e6}'
+# 1. number and size of all raw files
+find raw -type f -printf '%s\n' | awk '{s+=$1} END {printf "%d files, %.2f MB\n", NR, s/1e6}'
 
-# missing 5-minute slots between 19 Nov 19:20 and 22 Nov 22:00 UTC, counted by minute of the hour
-t=$(date -u -d '2026-11-19 19:20' +%s); end=$(date -u -d '2026-11-22 22:00' +%s)
-while [ "$t" -le "$end" ]; do f="raw/$(date -u -d @$t +%Y-%m-%d/%H%M).json"; [ -e "$f" ] || date -u -d @$t +%M; t=$((t+300)); done | sort | uniq -c
+# 2. size per UTC day
+for d in raw/*/; do printf '%s %4d files %5.2f MB\n' "$(basename $d)" "$(ls $d | wc -l)" "$(find $d -type f -printf '%s\n' | awk '{s+=$1} END {print s/1e6}')"; done
 
-# runs inside an OpenF1 live window (sessions request returned no usable data)
+# 3. missing 5-minute slots in a window, counted by minute of the hour (output: count, minute)
+missing() { t=$(date -u -d "$1" +%s); end=$(date -u -d "$2" +%s); while [ "$t" -le "$end" ]; do f="raw/$(date -u -d @$t +%Y-%m-%d/%H%M).json"; [ -e "$f" ] || date -u -d @$t +%M; t=$((t+300)); done | sort | uniq -c; }
+missing '2026-11-19 19:20' '2026-11-22 22:00'   # Las Vegas
+missing '2026-11-26 23:45' '2026-11-30 22:15'   # Qatar
+missing '2026-12-03 22:05' '2026-12-07 22:15'   # Abu Dhabi
+
+# 4. missing hourly runs
+hourly_missing() { t=$(date -u -d "$1" +%s); end=$(date -u -d "$2" +%s); n=0; m=0; while [ "$t" -le "$end" ]; do n=$((n+1)); [ -e "raw/$(date -u -d @$t +%Y-%m-%d/%H%M).json" ] || m=$((m+1)); t=$((t+3600)); done; echo "$1 -> $2: $m of $n missing"; }
+hourly_missing '2026-11-22 23:00' '2026-11-26 23:00'   # hourly at :00
+hourly_missing '2026-11-30 23:15' '2026-12-03 21:15'   # hourly at :15, before the Abu Dhabi window
+hourly_missing '2026-12-07 23:15' '2026-12-09 13:15'   # hourly at :15, after it
+
+# 5. OpenF1: runs without session metadata (live windows), the ones on 6 Dec, and files that store a session
 grep -l '"openf1_session": null' raw/*/*.json | wc -l
+grep -l '"openf1_session": null' raw/2026-12-06/*.json | sed 's#.*/##; s#.json##' | tr '\n' ' '
+grep -l '"openf1_stored_session_key": [0-9]' raw/*/*.json | wc -l
 
-# distinct hourly forecasts at 5/15/30/60-minute sampling (idx: 0 = Las Vegas, 1 = Lusail, 2 = Yas Marina)
+# 6. measured weather per circuit (air temperature range, records with rain, track temperature readings of 0.0)
+for f in $(grep -l '"openf1_stored_session_key": [0-9]' raw/*/*.json); do jq -c 'select(.openf1_session[0].circuit_short_name != "Interlagos") | {c: (.openf1_session[0].circuit_short_name | sub(" Circuit$"; "")), n: (.openf1_weather|length), air: [.openf1_weather[].air_temperature], rain: ([.openf1_weather[] | select(.rainfall > 0)] | length), zero: ([.openf1_weather[] | select(.track_temperature == 0)] | length)}' "$f"; done | jq -s -c 'group_by(.c) | map({circuit: .[0].c, records: (map(.n)|add), air_min: (map(.air[])|min), air_max: (map(.air[])|max), rain_records: (map(.rain)|add), zero_track: (map(.zero)|add)})[]'
+
+# 7. distinct hourly forecasts at 5/15/30/60-minute sampling, 20-22 Nov (idx: 0 = Las Vegas, 1 = Lusail, 2 = Yas Marina)
 idx=0
 for f in raw/2026-11-2[012]/*.json; do b=$(basename "$f" .json); echo "$b $(jq -c ".open_meteo[$idx].hourly" "$f" | md5sum | cut -c1-12)"; done > /tmp/hourly.txt
 for s in 5 15 30 60; do awk -v s=$s '(substr($1,3,2)+0) % s == 0 {print $2}' /tmp/hourly.txt | sort -u | wc -l | sed "s/^/every $s min: /"; done
 
-# Practice 1: rain flags, laps, air temperature (OpenF1)
+# 8. Las Vegas Practice 1: rain flags, laps, air temperature
 jq -c '{records:(.openf1_weather|length), rain_flag:([.openf1_weather[]|select(.rainfall>0)]|length), laps:(.openf1_laps|length), air_min:([.openf1_weather[].air_temperature]|min), air_max:([.openf1_weather[].air_temperature]|max)}' raw/2026-11-20/0215.json
 ```
 
@@ -133,14 +174,14 @@ jq -c '{records:(.openf1_weather|length), rain_flag:([.openf1_weather[]|select(.
 
 ## 5. What broke and how we handled it
 
-* **Runs missing at the top of the hour (20–24 Nov 2026):**
-  * **What we saw and how we diagnosed it:** After the Las Vegas weekend we compared the expected with the existing files in `raw/`. In the 5-minute window (19 Nov 19:20 to 22 Nov 22:00 UTC), `21` of `897` expected runs are missing: `20` of them at minute `:00` (`20` of `75` top-of-hour slots, 27%) and one at `:30` (20 Nov 07:30). The other `822` slots lost only that one run. In the following hourly period (22 Nov 23:00 to 24 Nov 21:00), `10` of `47` runs are missing (23 Nov at 12, 14, 17 and 22 h; 24 Nov at 06, 08, 12, 13, 15 and 18 h), all at `:00` because hourly runs start at minute 0.
-  * **Cause:** not confirmed. Runs that start at minute 00 fail far more often than at any other minute. Our hypothesis is contention on the shared course server (or its network address) when many jobs start at the same moment, so the Open-Meteo request fails and `collect.sh` correctly writes nothing. We have not seen the error yet because `curl -sf` hides it.
-  * **Handling:** The gaps stay gaps: nothing is filled in, and `normalise.sh` treats the missing runs as missing. Planned fix: move our jobs off minute 0 (for example `7 * * * *` hourly and `2-59/5 * * * *` in the 5-minute window), show curl errors (`-sSf`), and retry the Open-Meteo request (`--retry 3 --retry-delay 10 --retry-all-errors`), then compare failure rates before and after.
-  * **Why this fix:** the failures are concentrated in one minute of the hour, so changing the schedule tests the hypothesis at almost no cost, and a retry covers short outages without ever writing a partial file.
+* **Runs missing at round times (20 Nov – 9 Dec 2026):**
+  * **What we saw and how we diagnosed it:** After the Las Vegas weekend we compared the expected with the existing files in `raw/` and repeated the check for the later weeks (table in section 4): `130` of `3,394` expected runs are missing. They are not spread evenly over the hour. In the 5-minute windows the `:00` slots failed in 26–33% of cases (Las Vegas 20 of 75, Qatar 25 of 95, Abu Dhabi 32 of 96) and the `:30` slots in 1–10%, while all other minutes together lost 0–5 runs per window. The hourly runs at `:00` (22–26 Nov) lost 25 of 97 (26%).
+  * **Cause:** not identified. The failure rate depends on the minute of the hour (`:00` 26–33%, `:30` 1–10%, other minutes close to 0%), which points to load or rate limiting at round times on the shared course server or its network address. When the Open-Meteo request fails, `collect.sh` correctly writes nothing. The error text was not recorded: `curl -sf` hides it and stderr was not logged.
+  * **Handling:** gaps stay gaps and nothing is filled in. The hourly job was moved from minute 0 to minute 15 (first `:15` run in `raw/`: 30 Nov 23:15 UTC), and its loss fell from 26% (25 of 97) to 1% (1 of 110). The 5-minute windows kept `*/5`, so they still lose round-minute slots. For Homework 6 `collect.sh` was hardened (`--retry 3`, `--max-time 60`, user agent, HTTP 200 check, `curl -sS` shows errors), but that version was committed after the last run and has not been used in production.
+  * **Why this fix:** the failures follow the minute of the hour, so moving the schedule is the cheapest test of the hypothesis, and the result supports it. Retries cover short outages without ever writing a partial file.
 
 * **OpenF1 refuses unauthenticated requests during live windows (every session):**
-  * **What we saw and how we diagnosed it:** `openf1_session` is `null` in `132` runs. We checked them against the start and end times of the five stored Las Vegas sessions: all `132` fall between 30 minutes before a session starts and 30 minutes after it ends, and none fall outside.
+  * **What we saw and how we diagnosed it:** `openf1_session` is `null` in `387` runs. We compared them with the start and end times of the 15 weekend sessions: `386` fall between 30 minutes before a session starts and 30 minutes after it ends. One (6 Dec 21:35 UTC) falls hours after the Abu Dhabi race and is a single failed request of unknown cause.
   * **Cause:** OpenF1's free tier serves only historical data; live data needs a paid sponsor account, which the course does not allow.
   * **Handling:** `collect.sh` stores `null` instead of session data, waits until the session is at least 45 minutes past its end, and then stores the session once (`openf1_stored_session_key` marks it). This is expected behaviour, not a bug, and `normalise.sh` leaves these hours as `NA`.
 
@@ -149,6 +190,11 @@ jq -c '{records:(.openf1_weather|length), rain_flag:([.openf1_weather[]|select(.
   * **Cause:** `latest` always points to the most recent session, so every run downloaded and stored the same data again. At the 5-minute cadence that is about `215 MB` per day, which would have used up the 500 MB quota within days.
   * **Handling:** Fixed in commit `2609f3b` (19 Nov): each finished session is stored once, files are written atomically and never overwritten, and failed downloads store `null`.
   * **Why this fix:** it keeps one copy of each session, never leaves a partial file in `raw/`, and stays far below the storage limit.
+
+* **No OpenF1 data for the 8 Dec Abu Dhabi post-season test:**
+  * **What we saw and how we diagnosed it:** After the 6 Dec race, `session_key=latest` stayed on the race in every run until the last run (9 Dec 13:15 UTC), and there are no live-window `null` runs on 8 Dec.
+  * **Cause:** OpenF1 did not list a session for the test; we cannot tell whether it covers tests at all.
+  * **Handling:** the test is not counted as a measured session in this README or in `SOURCE.md`; forecast hours after the race have no measured counterpart.
 
 * **Schema transition between manual files and automated runs (16–19 Nov 2026):**
   * **What we saw and how we diagnosed it:** The first manual samples (from 16 Nov) store a single-circuit Las Vegas Open-Meteo object at the root of the file, while automated runs store a three-circuit `open_meteo` array next to the OpenF1 keys.
@@ -159,8 +205,8 @@ jq -c '{records:(.openf1_weather|length), rain_flag:([.openf1_weather[]|select(.
 
 ## 6. What we would do differently
 
-* **Start collecting earlier:** The first automated 5-minute run was on 19 Nov at 19:20 UTC, about 57 hours before the Las Vegas race (22 Nov, 04:00 UTC). Longer lead times exist only from four manual samples (16–19 Nov), so the 0–144 hour analysis will be thin for Las Vegas. For later weekends, hourly collection should begin at least six days before the first session.
-* **Keep scheduled jobs away from minute 0 on a shared server:** and show curl errors plus a retry from the start.
+* **Start collecting earlier for the first weekend:** The first automated 5-minute run was on 19 Nov at 19:20 UTC, about 57 hours before the Las Vegas race (22 Nov, 04:00 UTC). Longer lead times exist only from four manual samples (16–19 Nov), so the 0–144 hour analysis will be thin for Las Vegas. Qatar and Abu Dhabi are covered continuously (with the gaps above) for the whole 144-hour range.
+* **Round minutes on a shared server:** we moved the hourly job to `:15` but left the 5-minute job on `*/5`, so round-minute slots kept failing in the Qatar and Abu Dhabi windows. Showing curl errors and retrying was added only in Homework 6, after the last run.
 * **Log why a run failed:** write stderr to a log file so every gap in `raw/` has an explanation, without ever filling gaps.
 * **Test an API's behaviour and response size before writing the script:** a single request for `session_key=latest` would have shown the duplication problem immediately.
 
