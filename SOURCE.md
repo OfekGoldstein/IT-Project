@@ -9,7 +9,7 @@ This file describes our data sources, what we collect, the schema of `data/datas
 
 | Name | Address | Data format | Key or username required | License | Sampling frequency |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Open-Meteo Forecast API** (primary source) | `https://api.open-meteo.com/v1/forecast` | JSON | No | Data: CC BY 4.0 (attribution required). Free API: non-commercial use, under 10,000 calls/day | Course server `cron`: every 5 minutes (`*/5`) during all three race weekends and hourly outside them (minute `:00` until 26 Nov, minute `:15` from 30 Nov); stopped after the last run on 9 Dec 2026 (13:15 UTC) |
+| **Open-Meteo Forecast API** (primary source) | `https://api.open-meteo.com/v1/forecast` | JSON | No | Data: CC BY 4.0 (attribution required). Free API: non-commercial use, under 10,000 calls/day | Course server `cron` (all times UTC): every 5 minutes (`*/5`) in the three race-weekend windows (Las Vegas 19 Nov 19:20 – 22 Nov 22:00, Qatar 26 Nov 23:45 – 30 Nov 22:15, Abu Dhabi 3 Dec 22:05 – 7 Dec 22:15) and hourly outside them (minute `:00` from 22 Nov 23:00 to 26 Nov 23:00, minute `:15` from 30 Nov 23:15); stopped after the last run on 9 Dec 2026 (13:15 UTC). `bin/gaps.sh` checks `raw/` against exactly this schedule (3,394 expected runs) |
 | **OpenF1 API** (second source) | `https://api.openf1.org/v1/sessions`, `/v1/weather`, `/v1/laps`, `/v1/stints` | JSON | No (free historical endpoints only; paid live tier is not used) | CC BY-NC-SA 4.0; intended for educational and non-commercial use | Checked on every `collect.sh` run, but each finished session is downloaded and stored only once: at the first run at least 45 minutes after the session ends (OpenF1's free historical tier starts 30 minutes after the end) |
 
 - **Attribution:** The final site will show a visible credit link to Open-Meteo next to the weather data and link to `openf1.org` as well.
@@ -71,7 +71,7 @@ This file describes our data sources, what we collect, the schema of `data/datas
 | Source | Source field | Schema column | Derivation / Notes |
 | :--- | :--- | :--- | :--- |
 | Raw file path | `raw/YYYY-mm-dd/HHMM.json` | `sample_timestamp_utc` | Parsed from directory and filename (`YYYY-MM-DDTHH:MM:00Z`) |
-| `Open-Meteo` | `latitude`, `longitude` | `circuit_name` | Nearest match in circuit lookup table (`circuits.csv`, added with `normalise.sh`) |
+| `Open-Meteo` | `latitude`, `longitude` | `circuit_name` | Nearest match (smallest squared latitude/longitude difference) in the circuit lookup table `data/circuits.csv`, added with `normalise.sh` |
 | Derived | `valid_time_utc` minus the collection hour (`sample_timestamp_utc` rounded down to the hour) | `lead_time_h` | Computed from the two timestamps, in hours, not from array positions; filtered to `0, 24, 48, 72, 96, 120, 144` |
 | `Open-Meteo` | `hourly.time[i]` | `valid_time_utc` | GMT = UTC; append `Z`. `i` is the entry whose `time` equals the collection hour plus `lead_time_h` hours, found by comparing timestamps, not by position. In every file in `raw/` the arrays start at `00:00` UTC of the file's date and have 168 entries, so the position would be `collection_hour_of_day + lead_time_h` |
 | `Open-Meteo` | `hourly.temperature_2m[i]` | `temp_c` | Direct value |
@@ -79,7 +79,7 @@ This file describes our data sources, what we collect, the schema of `data/datas
 | `Open-Meteo` | `hourly.precipitation[i]` | `precip_mm` | Direct value |
 | `Open-Meteo` | `hourly.wind_speed_10m[i]` | `wind_speed_kmh` | Direct value |
 | `Open-Meteo` | `hourly.wind_direction_10m[i]` | `wind_dir_deg` | Direct value |
-| `OpenF1 /v1/sessions` | `circuit_short_name` | `circuit_name` (OpenF1 rows) | Mapped through the same circuit lookup table (value `Las Vegas` in the five Las Vegas sessions); the weather, laps and stints endpoints carry no circuit name |
+| `OpenF1 /v1/sessions` | `circuit_short_name` | `circuit_name` (OpenF1 rows) | Mapped through the same circuit lookup table (column `openf1_circuit`; a trailing ` Circuit` is removed before the lookup; value `Las Vegas` in the five Las Vegas sessions). Sessions at other circuits (the São Paulo race at `Interlagos`) are skipped; the weather, laps and stints endpoints carry no circuit name |
 | `OpenF1 /v1/weather` | `air_temperature` | `actual_air_temp_c` | Hourly mean per circuit |
 | `OpenF1 /v1/weather` | `track_temperature` | `actual_track_temp_c` | Hourly mean per circuit; readings of `0.0` are treated as missing |
 | `OpenF1 /v1/weather` | `wind_speed` | `actual_wind_speed_kmh` | Hourly mean per circuit, multiplied by `3.6` (`m/s` → `km/h`) |

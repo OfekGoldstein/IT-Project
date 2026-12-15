@@ -39,7 +39,7 @@ The first four files (16–19 Nov 2026) are manual samples. The first three stor
 
 ### Normalized layer (`data/dataset.csv`)
 
-`bin/normalise.sh` (not written yet) will aggregate all files in `raw/` into a single idempotent CSV table with one row per collection, circuit and target hour, identified by `(sample_timestamp_utc, circuit_name, valid_time_utc)`, for lead times `0, 24, 48, 72, 96, 120, 144` hours, left-joined on `(circuit_name, valid_time_utc)` with hourly aggregated OpenF1 track weather, median lap duration, dominant tyre compound, and average tyre age (`NA` outside official F1 session hours). The full column list (names, content, units) and the source-to-column mapping are in [`SOURCE.md`](SOURCE.md), sections iii and v.
+`bin/normalise.sh` aggregates all files in `raw/` into a single idempotent CSV table with one row per collection, circuit and target hour, identified by `(sample_timestamp_utc, circuit_name, valid_time_utc)`, for lead times `0, 24, 48, 72, 96, 120, 144` hours, left-joined on `(circuit_name, valid_time_utc)` with hourly aggregated OpenF1 track weather, median lap duration, dominant tyre compound, and average tyre age (`NA` outside official F1 session hours). The full column list (names, content, units) and the source-to-column mapping are in [`SOURCE.md`](SOURCE.md), sections iii and v.
 
 ---
 
@@ -55,9 +55,12 @@ IT-Project/
 ├── SOURCE.md                  data sources, limits and the full schema of data/dataset.csv
 ├── PAIR.md                    who did what, week by week
 ├── bin/
-│   └── collect.sh             one collection run (normalise.sh, analyse.sh, build.sh, run.sh follow in later weeks)
+│   ├── collect.sh             one collection run
+│   ├── normalise.sh           builds data/dataset.csv from raw/
+│   └── gaps.sh                lists the scheduled runs that are missing from raw/
+│                              (analyse.sh, build.sh, run.sh follow in later weeks)
 ├── raw/YYYY-mm-dd/HHMM.json   append-only raw files, one per run (3,268 files, 79.79 MB total)
-├── data/                      dataset.csv and findings.json (planned)
+├── data/                      circuits.csv (circuit lookup), dataset.csv (built by normalise.sh), findings.json (planned)
 └── site/                      index.html (planned)
 ```
 
@@ -79,10 +82,17 @@ The full `data/dataset.csv` schema is documented in [`SOURCE.md`](SOURCE.md).
     ```
     Every run writes a new, permanent file into `raw/` (append-only), so test in a scratch clone of the repository, not in the real one.
   * **Getting the data into the repository:** raw files are copied from the course server with `rsync` and committed unchanged.
+* **Normalisation (`bin/normalise.sh`):** Bash with `jq`, `sort` and `grep`. Deletes `data/dataset.csv`, then merges every file in `raw/` (both raw formats) into one CSV table with the 16 columns of [`SOURCE.md`](SOURCE.md) section iii and a header row. It first aggregates the 15 stored OpenF1 weekend sessions per circuit and UTC hour (the São Paulo session at `Interlagos` is skipped), then writes one row per collection, circuit and lead time (`0, 24, ..., 144` h) and left-joins the OpenF1 values (`NA` where there was no session). Rows are sorted, so running it twice on the same `raw/` gives the same file.
+  ```bash
+  bin/normalise.sh
+  ```
+* **Gap check (`bin/gaps.sh`):** walks through every run the `cron` schedule above should have produced (3,394 runs from 19 Nov 19:20 to 9 Dec 13:15 UTC; the four manual samples are not checked) and prints the date, time and file name of each missing one, then a summary line. On the current `raw/` it reports `130` missing runs. Gaps are only reported, never filled.
+  ```bash
+  bin/gaps.sh
+  ```
 
 ### Planned pipeline stages
 
-* `bin/normalise.sh` → `data/dataset.csv`
 * `bin/analyse.sh` → `data/findings.json`
 * `bin/build.sh` → `site/index.html` and `bin/run.sh`
 * `Dockerfile` and `.github/workflows` CI/CD deployment to GitHub Pages
@@ -126,9 +136,9 @@ Every number below can be reproduced with the commands at the end of this sectio
   | 30 Nov 23:15 – 9 Dec 13:15 (outside the Abu Dhabi window) | hourly at `:15` | 110 | 1 | – |
 
   Moving the hourly runs to minute `:15` cut their loss from 26% to 1%. The 5-minute windows kept `*/5`, so their `:00` slots still failed 26–33% of the time and their `:30` slots 1–10% (Las Vegas 1 of 75, Qatar 9 of 94, Abu Dhabi 8 of 96).
-* **Data quality:** OpenF1 `track_temperature` is `0.0` in `12` of `1,435` weather records (3 Las Vegas, 5 Lusail, 4 Yas Marina), isolated sensor glitches; `normalise.sh` will treat them as missing.
+* **Data quality:** OpenF1 `track_temperature` is `0.0` in `12` of `1,435` weather records (3 Las Vegas, 5 Lusail, 4 Yas Marina), isolated sensor glitches; `normalise.sh` treats them as missing.
 
-*(Quantitative findings on forecast error vs. lead time and on track temperature/wind vs. lap pace will be added after `bin/normalise.sh` and `bin/analyse.sh` are implemented.)*
+*(Quantitative findings on forecast error vs. lead time and on track temperature/wind vs. lap pace will be added after `bin/analyse.sh` is implemented.)*
 
 ### Reproducing these numbers
 
@@ -141,7 +151,10 @@ find raw -type f -printf '%s\n' | awk '{s+=$1} END {printf "%d files, %.2f MB\n"
 # 2. size per UTC day
 for d in raw/*/; do printf '%s %4d files %5.2f MB\n' "$(basename $d)" "$(ls $d | wc -l)" "$(find $d -type f -printf '%s\n' | awk '{s+=$1} END {print s/1e6}')"; done
 
-# 3. missing 5-minute slots in a window, counted by minute of the hour (output: count, minute)
+# 3. all missing runs with date and time (the same check as 3 and 4 below, in one script)
+bin/gaps.sh
+
+# 3a. missing 5-minute slots in a window, counted by minute of the hour (output: count, minute)
 missing() { t=$(date -u -d "$1" +%s); end=$(date -u -d "$2" +%s); while [ "$t" -le "$end" ]; do f="raw/$(date -u -d @$t +%Y-%m-%d/%H%M).json"; [ -e "$f" ] || date -u -d @$t +%M; t=$((t+300)); done | sort | uniq -c; }
 missing '2026-11-19 19:20' '2026-11-22 22:00'   # Las Vegas
 missing '2026-11-26 23:45' '2026-11-30 22:15'   # Qatar
