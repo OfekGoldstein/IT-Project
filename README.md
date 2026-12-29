@@ -57,10 +57,11 @@ IT-Project/
 ├── bin/
 │   ├── collect.sh             one collection run
 │   ├── normalise.sh           builds data/dataset.csv from raw/
-│   └── gaps.sh                lists the scheduled runs that are missing from raw/
-│                              (analyse.sh, build.sh, run.sh follow in later weeks)
+│   ├── gaps.sh                lists the scheduled runs that are missing from raw/
+│   └── analyse.sh             builds data/findings.json from data/dataset.csv
+│                              (build.sh, run.sh follow in later weeks)
 ├── raw/YYYY-mm-dd/HHMM.json   append-only raw files, one per run (3,268 files, 79.79 MB total)
-├── data/                      circuits.csv (circuit lookup), dataset.csv (built by normalise.sh), findings.json (planned)
+├── data/                      circuits.csv (circuit lookup), dataset.csv (built by normalise.sh), findings.json (built by analyse.sh)
 └── site/                      index.html (planned)
 ```
 
@@ -90,10 +91,13 @@ The full `data/dataset.csv` schema is documented in [`SOURCE.md`](SOURCE.md).
   ```bash
   bin/gaps.sh
   ```
+* **Analysis (`bin/analyse.sh`):** Bash with `awk` and `jq`. Reads `data/dataset.csv`, keeps only the hours measured by OpenF1 and writes `data/findings.json` with two parts: `forecast_error` (mean absolute error and bias of temperature and wind by lead time, per circuit and for all circuits) and `lap_pace` (correlations per circuit in dry hours, and the measured values of every session hour). Forecasts for the same circuit, hour and lead time are averaged first, so every session hour counts once.
+  ```bash
+  bin/analyse.sh
+  ```
 
 ### Planned pipeline stages
 
-* `bin/analyse.sh` → `data/findings.json`
 * `bin/build.sh` → `site/index.html` and `bin/run.sh`
 * `Dockerfile` and `.github/workflows` CI/CD deployment to GitHub Pages
 
@@ -138,7 +142,34 @@ Every number below can be reproduced with the commands at the end of this sectio
   Moving the hourly runs to minute `:15` cut their loss from 26% to 1%. The 5-minute windows kept `*/5`, so their `:00` slots still failed 26–33% of the time and their `:30` slots 1–10% (Las Vegas 1 of 75, Qatar 9 of 94, Abu Dhabi 8 of 96).
 * **Data quality:** OpenF1 `track_temperature` is `0.0` in `12` of `1,435` weather records (3 Las Vegas, 5 Lusail, 4 Yas Marina), isolated sensor glitches; `normalise.sh` treats them as missing.
 
-*(Quantitative findings on forecast error vs. lead time and on track temperature/wind vs. lap pace will be added after `bin/analyse.sh` is implemented.)*
+### Research findings (`data/findings.json`)
+
+**1. Forecast error by lead time (all circuits).** MAE is the mean absolute error; bias is forecast minus measured.
+
+| Lead time (h) | Session hours | Temp. MAE (°C) | Temp. bias (°C) | Wind MAE (km/h) | Wind bias (km/h) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 39 | 1.21 | -1.01 | 5.41 | 4.80 |
+| 24 | 33 | 1.18 | -0.94 | 7.75 | 7.35 |
+| 48 | 27 | 0.74 | -0.26 | 6.89 | 6.51 |
+| 72 | 22 | 0.71 | -0.54 | 8.16 | 7.57 |
+| 96 | 22 | 0.58 | -0.23 | 8.11 | 7.85 |
+| 120 | 23 | 0.95 | 0.08 | 8.43 | 8.11 |
+| 144 | 25 | 0.98 | 0.25 | 7.25 | 7.12 |
+
+* The combined table hides the effect of lead time, because its rows do not cover the same hours: Las Vegas has the largest temperature errors (2.67 °C at 0 h, 3.14 °C at 24 h) but no measured hours at lead times above 48 h. Each circuit should be read separately (`by_circuit` in `data/findings.json`).
+* Within a circuit, the temperature error grows with lead time, although not at every step. At Yas Marina, where all lead times cover the same 13 hours, the MAE rises from 0.47 °C at 0 h to 1.14 °C at 144 h; at Lusail it rises from 0.50 °C to 0.81 °C (9–13 hours per lead time).
+* The wind error grows at Lusail (MAE from 3.37 to 7.60 km/h), but at Yas Marina it is about 9 km/h at almost every lead time.
+* The wind forecast is too high on average at every lead time. A possible reason is that it is for 10 m above ground, while the trackside sensors may be lower.
+
+**2. Track conditions, lap pace and tyre age (correlation, dry hours only).**
+
+| Circuit | Dry hours | Track temp. / lap time | Wind / lap time | Track temp. / tyre age | Wind / tyre age |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Las Vegas | 8 | -0.48 | 0.62 | -0.45 | -0.35 |
+| Lusail | 10 | 0.04 | -0.16 | 0.08 | 0.01 |
+| Yas Marina | 9 | 0.67 | 0.59 | -0.15 | -0.34 |
+
+* There is no pattern that holds at all three circuits. With only 8–10 hours each, and practice, qualifying and race hours mixed together, these values are hints and not proof.
 
 ### Reproducing these numbers
 
